@@ -113,3 +113,5 @@
 - Se exporto el mejor checkpoint RGB a `models/resnet18_roi_raw/model_torchscript.pt`
   con metadatos y etiquetas.
 - Se agregaron las metricas de test RGB y la matriz de confusion.
+- Se agrego `scripts/compare_mcnemar.py` para comparar aciertos pareados,
+  calcular intervalos de Wilson y estimar la diferencia con bootstrap por persona.

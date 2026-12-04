@@ -238,3 +238,10 @@ Observaciones:
 - Test RGB con ROCm (50,000 imagenes): perdida 0.011215, exactitud 99.786 %
   y F1 macro 0.997860. Resultados en
   `runs/resnet18_roi_raw/test_evaluation/metrics.json`.
+- Comparacion pareada con ResNet18 two-stage: 90 aciertos exclusivos del RGB
+  y 54 del original (+0.072 puntos porcentuales). McNemar exacto bilateral
+  por imagen: `p=0.00339`. El IC del 95 % por bootstrap de 1,587 personas
+  fue de +0.023 a +0.119 puntos porcentuales. Salida en
+  `runs/resnet18_roi_raw/mcnemar/mcnemar.json`.
+- IC de Wilson del 95 % para la exactitud por imagen: [99.663 %, 99.757 %]
+  para ResNet18 two-stage y [99.741 %, 99.823 %] para el modelo RGB.

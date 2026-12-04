@@ -4,6 +4,7 @@ PyYAML
 numpy
 pandas
 scikit-learn
+scipy
 matplotlib
 Pillow
 onnx
