@@ -235,3 +235,6 @@ Observaciones:
   parada temprana en la epoca 19, con perdida de validacion de 0.010538.
 - Mejor checkpoint: epoca 12, perdida de validacion 0.009380, exactitud
   99.80 % y F1 macro 0.9980. Resultados en `runs/resnet18_roi_raw/metrics.json`.
+- Test RGB con ROCm (50,000 imagenes): perdida 0.011215, exactitud 99.786 %
+  y F1 macro 0.997860. Resultados en
+  `runs/resnet18_roi_raw/test_evaluation/metrics.json`.

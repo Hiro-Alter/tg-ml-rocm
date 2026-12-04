@@ -112,3 +112,4 @@
   particiones de las imagenes procesadas y RGB a partir de las mismas anotaciones.
 - Se exporto el mejor checkpoint RGB a `models/resnet18_roi_raw/model_torchscript.pt`
   con metadatos y etiquetas.
+- Se agregaron las metricas de test RGB y la matriz de confusion.
