@@ -7,10 +7,11 @@ import argparse
 import copy
 import csv
 import json
+import os
 import random
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from hand_gesture_rocm.checkpoints import checkpoint_class_names, load_checkpoint
 from hand_gesture_rocm.config import get_nested, load_config
 from hand_gesture_rocm.constants import CLASS_NAMES, IMAGE_SIZE, IMAGENET_MEAN, IMAGENET_STD, NUM_CLASSES
 from hand_gesture_rocm.metrics import classification_summary, empty_confusion_matrix, update_confusion_matrix
@@ -47,13 +49,34 @@ HISTORY_FIELDS = [
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train a configured PyTorch gesture classifier.")
     parser.add_argument("--config", required=True, help="Path to a YAML experiment configuration.")
+    parser.add_argument("--resume", action="store_true", help="Continue from the configured last_model.pth.")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
     config = load_config(args.config)
+    experiment_name = str(get_nested(config, "experiment.name", "experiment"))
+    run_dir = Path(get_nested(config, "outputs.run_dir", f"runs/{experiment_name}"))
+    checkpoint_dir = Path(get_nested(config, "outputs.checkpoint_dir", f"checkpoints/{experiment_name}"))
+    with ExitStack() as locks:
+        for directory in sorted({run_dir.resolve(), checkpoint_dir.resolve()}):
+            directory.mkdir(parents=True, exist_ok=True)
+            if os.name == "posix":
+                import fcntl
 
+                fd = os.open(directory, os.O_RDONLY)
+                locks.callback(os.close, fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise SystemExit(f"Another training process is using {directory}.") from None
+        return train(config, experiment_name, run_dir, checkpoint_dir, resume=args.resume)
+
+
+def train(
+    config: dict[str, Any], experiment_name: str, run_dir: Path, checkpoint_dir: Path, *, resume: bool
+) -> int:
     try:
         import numpy as np
         import torch
@@ -65,16 +88,39 @@ def main() -> int:
     from hand_gesture_rocm.data import build_image_folder
     from hand_gesture_rocm.models import apply_training_mode, build_model, count_parameters
 
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    history_path = run_dir / "training_history.csv"
+    metrics_path = run_dir / "metrics.json"
+    best_checkpoint_path = checkpoint_dir / "best_model.pth"
+    last_checkpoint_path = checkpoint_dir / "last_model.pth"
+
+    best_score: float | None = None
+    best_epoch = 0
+    best_validation: dict[str, Any] | None = None
+    history: list[dict[str, Any]] = []
+    checkpoint = None
+    resume_epoch = 0
+    if resume:
+        checkpoint = load_checkpoint(last_checkpoint_path)
+        checkpoint_class_names(checkpoint)
+        if checkpoint["config"] != config:
+            raise ValueError("Use the same YAML configuration that created last_model.pth.")
+        resume_epoch = int(checkpoint["epoch"])
+        history = read_history_csv(history_path, resume_epoch)
+        best_score = checkpoint["best_score"]
+        best_epoch = int(checkpoint["best_epoch"])
+        if best_epoch:
+            best = checkpoint if best_epoch == resume_epoch else load_checkpoint(best_checkpoint_path)
+            if best["epoch"] != best_epoch or best["config"] != config or best["best_score"] != best_score:
+                raise ValueError("best_model.pth does not match the best epoch recorded in last_model.pth.")
+            best_validation = best["validation_metrics"]
+            del best
+
     seed = int(get_nested(config, "experiment.seed", 42))
     deterministic = bool(get_nested(config, "experiment.deterministic", True))
-    set_seed(seed, torch, np, deterministic=deterministic)
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    experiment_name = str(get_nested(config, "experiment.name", "experiment"))
-    run_dir = Path(get_nested(config, "outputs.run_dir", f"runs/{experiment_name}"))
-    checkpoint_dir = Path(get_nested(config, "outputs.checkpoint_dir", f"checkpoints/{experiment_name}"))
-    run_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    # Legacy checkpoints cannot restore the position of the RNG streams.
+    continuation_seed = (seed + resume_epoch) % (2**32) if resume else seed
+    set_seed(continuation_seed, torch, np, deterministic=deterministic)
 
     train_dir = get_nested(config, "data.train_dir")
     val_dir = get_nested(config, "data.val_dir")
@@ -98,7 +144,7 @@ def main() -> int:
     val_dataset = limit_samples_per_class(val_dataset, val_limit, seed + 1, Subset)
 
     generator = torch.Generator()
-    generator.manual_seed(seed)
+    generator.manual_seed(continuation_seed)
     loader_kwargs = {
         "num_workers": num_workers,
         "pin_memory": pin_memory,
@@ -131,21 +177,13 @@ def main() -> int:
     model = build_model(
         architecture=architecture,
         num_classes=NUM_CLASSES,
-        pretrained=pretrained,
+        pretrained=pretrained and not resume,
         training_mode=initial_training_mode,
     ).to(device)
+    if checkpoint is not None:
+        model.load_state_dict(checkpoint["model_state_dict"])
 
     criterion = nn.CrossEntropyLoss()
-
-    history_path = run_dir / "training_history.csv"
-    metrics_path = run_dir / "metrics.json"
-    best_checkpoint_path = checkpoint_dir / "best_model.pth"
-    last_checkpoint_path = checkpoint_dir / "last_model.pth"
-
-    best_score: float | None = None
-    best_epoch = 0
-    best_validation: dict[str, Any] | None = None
-    history: list[dict[str, Any]] = []
 
     print(f"Experiment: {experiment_name}")
     print(f"Device: {device}")
@@ -170,7 +208,7 @@ def main() -> int:
     stopped_early = False
     stopped_stages: list[str] = []
     final_epoch = 0
-    final_validation: dict[str, Any] | None = None
+    final_validation = checkpoint["validation_metrics"] if checkpoint is not None else None
     final_training_mode = initial_training_mode
     final_monitor_name = "val_loss"
     final_monitor_mode = "min"
@@ -213,15 +251,23 @@ def main() -> int:
 
         for stage_epoch in range(1, stage_epochs + 1):
             final_epoch += 1
-            epoch_start = time.perf_counter()
-            epoch_learning_rate = current_learning_rate(optimizer)
-            train_start = time.perf_counter()
-            train_stats = run_epoch(model, train_loader, criterion, device, torch, optimizer, amp_config, scaler)
-            train_seconds = time.perf_counter() - train_start
-            val_start = time.perf_counter()
-            val_stats = run_epoch(model, val_loader, criterion, device, torch, optimizer=None, amp_config=amp_config)
-            val_seconds = time.perf_counter() - val_start
-            final_validation = val_stats
+            if final_epoch <= resume_epoch:
+                row = history[final_epoch - 1]
+                val_stats = {
+                    key.removeprefix("val_"): float(value)
+                    for key, value in row.items()
+                    if key.startswith("val_") and key != "val_seconds"
+                }
+            else:
+                epoch_start = time.perf_counter()
+                epoch_learning_rate = current_learning_rate(optimizer)
+                train_start = time.perf_counter()
+                train_stats = run_epoch(model, train_loader, criterion, device, torch, optimizer, amp_config, scaler)
+                train_seconds = time.perf_counter() - train_start
+                val_start = time.perf_counter()
+                val_stats = run_epoch(model, val_loader, criterion, device, torch, optimizer=None, amp_config=amp_config)
+                val_seconds = time.perf_counter() - val_start
+                final_validation = val_stats
 
             monitor_value = resolve_monitor_value(monitor_name, val_stats)
             is_stage_improvement = stage_best_score is None or is_improvement(
@@ -235,6 +281,36 @@ def main() -> int:
                 stage_epochs_without_improvement = 0
             else:
                 stage_epochs_without_improvement += 1
+
+            if final_epoch <= resume_epoch:
+                if final_epoch == resume_epoch:
+                    if checkpoint["stage_name"] != stage_name or checkpoint["stage_epoch"] != stage_epoch:
+                        raise ValueError("training_history.csv does not match the stage recorded in last_model.pth.")
+                    if any(value != final_validation[key] for key, value in val_stats.items()):
+                        raise ValueError("training_history.csv validation metrics differ from last_model.pth.")
+                    optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+                    if scheduler is not None:
+                        scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+                    if scaler.is_enabled():
+                        scaler_state = checkpoint.get("scaler_state_dict")
+                        if scaler_state is not None:
+                            scaler.load_state_dict(scaler_state)
+                        else:
+                            print("Checkpoint has no AMP scaler state. Using a new scaler.")
+                    # Repair best_model.pth if training stopped between the two checkpoint writes.
+                    if best_epoch == resume_epoch:
+                        save_checkpoint(best_checkpoint_path, checkpoint, torch)
+                    print(
+                        f"Resumed from epoch {resume_epoch} ({stage_name} {stage_epoch}/{stage_epochs}) "
+                        f"lr={current_learning_rate(optimizer):.6g}, best_epoch={best_epoch}, "
+                        f"early_stopping={stage_epochs_without_improvement}/{patience}"
+                    )
+                    checkpoint = None
+                if stage_epochs_without_improvement >= patience:
+                    stopped_early = True
+                    stopped_stages.append(stage_name)
+                    break
+                continue
 
             is_best_eligible = len(training_stages) == 1 or stage_index == len(training_stages)
             is_best = is_best_eligible and (
@@ -278,9 +354,11 @@ def main() -> int:
                 stage_epoch=stage_epoch,
                 training_protocol=training_stages,
             )
-            torch.save(checkpoint_payload, last_checkpoint_path)
+            if scaler.is_enabled():
+                checkpoint_payload["scaler_state_dict"] = scaler.state_dict()
+            save_checkpoint(last_checkpoint_path, checkpoint_payload, torch)
             if is_best:
-                torch.save(checkpoint_payload, best_checkpoint_path)
+                save_checkpoint(best_checkpoint_path, checkpoint_payload, torch)
 
             print(
                 f"Epoch {final_epoch:03d} "
@@ -296,6 +374,9 @@ def main() -> int:
                 stopped_stages.append(stage_name)
                 print(f"Early stopping stage {stage_name} at epoch {stage_epoch} on {monitor_name}.")
                 break
+
+    if checkpoint is not None:
+        raise ValueError("The saved epoch falls outside the configured training protocol.")
 
     metrics = build_metrics_json(
         config=config,
@@ -593,15 +674,51 @@ def build_history_row(
     }
 
 
+def read_history_csv(path: Path, resume_epoch: int) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != HISTORY_FIELDS:
+            raise ValueError(f"Unexpected columns in {path}.")
+        rows = []
+        for epoch, row in enumerate(reader, start=1):
+            if int(row["epoch"]) != epoch:
+                raise ValueError(f"Missing epoch {epoch} in {path}.")
+            rows.append(row)
+            if epoch == resume_epoch:
+                return rows
+    raise ValueError(f"{path} does not contain checkpoint epoch {resume_epoch}.")
+
+
+@contextmanager
+def atomic_output(path: Path, mode: str, **kwargs):
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    with temporary_path.open(mode, **kwargs) as handle:
+        yield handle
+        handle.flush()
+        os.fsync(handle.fileno())
+    temporary_path.replace(path)
+    if os.name == "posix":
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def write_history_csv(path: Path, rows: list[dict[str, Any]]) -> None:
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    with atomic_output(path, "w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=HISTORY_FIELDS)
         writer.writeheader()
         writer.writerows(rows)
 
 
+def save_checkpoint(path: Path, payload: dict[str, Any], torch_module) -> None:
+    with atomic_output(path, "wb") as handle:
+        torch_module.save(payload, handle)
+
+
 def write_json(path: Path, payload: dict[str, Any]) -> None:
-    with path.open("w", encoding="utf-8") as handle:
+    with atomic_output(path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
 
 

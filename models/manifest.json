@@ -51,6 +51,16 @@
       ],
       "metadata": "models/mobilenetv3_small/metadata.json",
       "labels": "models/mobilenetv3_small/labels.txt"
+    },
+    {
+      "name": "resnet18_roi_raw",
+      "architecture": "resnet18",
+      "directory": "models/resnet18_roi_raw",
+      "artifacts": [
+        "models/resnet18_roi_raw/model_torchscript.pt"
+      ],
+      "metadata": "models/resnet18_roi_raw/metadata.json",
+      "labels": "models/resnet18_roi_raw/labels.txt"
     }
   ]
 }

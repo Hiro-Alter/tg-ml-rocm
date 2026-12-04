@@ -228,3 +228,10 @@ Observaciones:
 - Salidas MobileNetV3 Small:
   `runs/mobilenetv3_two_stage/test_evaluation/metrics.json`,
   `confusion_matrix.csv`, `confusion_matrix.png`, `per_class_metrics.csv`.
+
+## ResNet18 con recortes RGB
+
+- Configuracion: `configs/resnet18_roi_raw.yaml`. Entrenamiento con ROCm y
+  parada temprana en la epoca 19, con perdida de validacion de 0.010538.
+- Mejor checkpoint: epoca 12, perdida de validacion 0.009380, exactitud
+  99.80 % y F1 macro 0.9980. Resultados en `runs/resnet18_roi_raw/metrics.json`.

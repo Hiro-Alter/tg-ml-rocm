@@ -103,3 +103,12 @@
   `scripts/plot_history.py` y configs baseline iniciales.
 - Se limpiaron artefactos locales de probes, conservando tuning ResNet18 y
   diagnostico `perf_resnet18_rocm`.
+
+## ResNet18 con recortes RGB
+
+- Se preparo `configs/resnet18_roi_raw.yaml` con el protocolo final de ResNet18,
+  particiones enlazadas a los JPG originales y normalizacion ImageNet en RGB.
+- Se agrego `scripts/prepare_imagefolder.py` para reproducir y validar las
+  particiones de las imagenes procesadas y RGB a partir de las mismas anotaciones.
+- Se exporto el mejor checkpoint RGB a `models/resnet18_roi_raw/model_torchscript.pt`
+  con metadatos y etiquetas.
