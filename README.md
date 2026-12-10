@@ -70,19 +70,9 @@ este proyecto se usaron symlinks locales desde el dataset procesado hacia
 
 ## Preprocesamiento
 
-El preprocesamiento usado durante entrenamiento, evaluacion e inferencia es:
+Los modelos históricos se entrenaron con recortes JPEG de 224 × 224 mejorados en escala de grises. El cargador replica el gris en los tres canales del tensor y aplica la normalización de ImageNet. La variante de ablación RGB desactiva esa conversión. Los pesos exportados reciben un tensor ya preparado.
 
-```text
-Resize: 224x224
-Color: RGB
-Tensor: [batch, 3, 224, 224]
-Rango antes de normalizar: 0.0..1.0
-Mean ImageNet: [0.485, 0.456, 0.406]
-Std ImageNet:  [0.229, 0.224, 0.225]
-```
-
-El modelo no incluye el preprocesamiento dentro del archivo exportado. Cualquier
-proyecto externo debe aplicar estos pasos antes de ejecutar inferencia.
+Consulte la [reconstrucción de recortes, realce y particiones](PREPROCESAMIENTO.md) para preparar el ImageFolder y verificar sus fuentes.
 
 ## Modelos
 
