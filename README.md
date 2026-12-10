@@ -83,6 +83,8 @@ Se trabajaron dos arquitecturas:
 
 Ambas arquitecturas usan una cabeza de clasificacion ajustada a 10 clases.
 
+**ResNet18 con recortes RGB sin mejoramiento (`resnet18_roi_raw`).** Se entrenó como variante de ablación para evaluar el efecto del mejoramiento de imagen. Recibe recortes RGB de 224 × 224 normalizados con ImageNet. El repositorio incluye la [configuración de entrenamiento](configs/resnet18_roi_raw.yaml), los [pesos exportados a TorchScript](models/resnet18_roi_raw/model_torchscript.pt) y los [resultados de la comparación pareada](EXPERIMENTS.md#resnet18-con-recortes-rgb).
+
 ## Protocolo Experimental
 
 El entrenamiento final siguio un protocolo de dos etapas:
